@@ -20,10 +20,11 @@
         <button class="topbar-tab" id="tab-2" onclick="setView('2')">Registrar Asiento</button>
         <button class="topbar-tab" id="tab-3" onclick="setView('3')">Libro Mayor (PCGE)</button>
         <button class="topbar-tab" id="tab-4" onclick="setView('4')">Auditoría y Período</button>
+        <button class="topbar-tab" id="tab-5" onclick="setView('5')">Integración ERP</button>
       </nav>
     </div>
     <div class="topbar-right">
-      <span>RUC: <strong>20601849211</strong> — Comercial Andina S.A.C.</span>
+      <span>RUC: <strong>20601849211</strong> — COMERCIAL ANDINA S.A.C.</span>
       <div class="topbar-divider"></div>
       <span>Período <strong>06/2026</strong>: <span id="topbar-period-pill" class="period-pill open">ABIERTO</span></span>
       <div class="topbar-divider"></div>
@@ -38,7 +39,6 @@
       <h1 class="subheader-title" id="page-heading">Formato 5.1: Libro Diario</h1>
     </div>
     <div class="subheader-actions">
-      <button class="btn" onclick="resetDemoData()">Restaurar datos base</button>
       <button class="btn" onclick="exportPLE()">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
         Exportar PLE (.txt)
@@ -60,6 +60,8 @@
 
   <!-- ==================== CONTENIDO PRINCIPAL ==================== -->
   <main class="workspace">
+    <div id="aviso-conexion" class="panel" hidden role="alert">Sin conexión con el servidor. Los datos visibles pueden estar desactualizados. Inicie el sistema y recargue la página.</div>
+    <strong class="solo-impresion">COMERCIAL ANDINA S.A.C. · Junio 2026 · PEN</strong>
 
     <!-- Tirilla de Totales -->
     <div class="summary-strip">
@@ -158,7 +160,7 @@
             </div>
             <div class="field">
               <label>Fecha de Operación <span class="req">*</span></label>
-              <input type="date" id="f-fecha" class="form-input" value="2026-06-30" oninput="validarReglasEnVivo()" />
+              <input type="date" id="f-fecha" min="2026-06-01" max="2026-06-30" class="form-input" value="2026-06-30" oninput="validarReglasEnVivo()" />
             </div>
             <div class="field">
               <label>Libro Auxiliar (Tabla 8 SUNAT) <span class="req">*</span></label>
@@ -306,6 +308,36 @@
       </div>
     </section>
 
+    <section class="view-section" id="view-5" aria-labelledby="tab-5">
+      <div class="panel erp-intro">
+        <div>
+          <div class="erp-title"><strong>COMERCIAL ANDINA S.A.C. · Junio de 2026 · PEN</strong>
+            <span class="status-tag info" id="erp-conexion" role="status">Comprobando conexión</span>
+          </div>
+          <p>Ocho operaciones con datos de prueba de Compras, Ventas y Tesorería. Procesamiento y registro en SQLite.</p>
+        </div>
+        <button class="btn btn-primary" type="button" id="erp-ejecutar" disabled>Procesar operaciones ERP</button>
+      </div>
+
+      <div class="summary-strip erp-resumen" id="erp-resumen" aria-label="Resumen de procesamiento"></div>
+      <div class="panel">
+        <div class="panel-toolbar">
+          <strong>Resultados de procesamiento</strong>
+          <span id="erp-mensaje" role="status"></span>
+        </div>
+        <div class="erp-tabla">
+          <table class="data-table">
+            <thead>
+              <tr><th>Módulo</th><th>Identificador</th><th>Operación</th><th>Estado</th>
+                <th>Procesamiento</th><th>CUO · Ver asiento</th><th>Motivo de rechazo o incidencia</th></tr>
+            </thead>
+            <tbody id="erp-filas"></tbody>
+          </table>
+        </div>
+      </div>
+      <p class="erp-nota">Los recuperados incluyen asientos y rechazos ya guardados. Repetir el lote conserva los resultados originales.
+        El caso de Logística valida el rechazo de un módulo no habilitado.</p>
+    </section>
   </main>
 
   <!-- ==================== MODAL COMPROBANTE ==================== -->
@@ -332,7 +364,7 @@
       </div>
       <div class="modal-content" style="display:flex; flex-direction:column; gap:12px;">
         <p style="font-size:12.5px; color:#374151;">
-          Según normativa SUNAT, los asientos contabilizados no se eliminan físicamente. Se marcará el asiento <strong id="extorno-cuo-lbl"></strong> como <strong>EXTORNADO</strong> y se generará automáticamente su contra-asiento invirtiendo los importes de <strong>Debe</strong> y <strong>Haber</strong>.
+          Los asientos contabilizados no se eliminan físicamente. Se marcará el asiento <strong id="extorno-cuo-lbl"></strong> como <strong>EXTORNADO</strong> y se generará automáticamente su contra-asiento invirtiendo los importes de <strong>Debe</strong> y <strong>Haber</strong>.
         </p>
         <div class="field">
           <label>Motivo del extorno</label>
@@ -350,5 +382,6 @@
 
   <script src="static/js/pcge.js"></script>
   <script src="static/js/app.js"></script>
+  <script src="static/js/erp.js"></script>
 </body>
 </html>

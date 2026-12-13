@@ -1,6 +1,10 @@
 @echo off
-title Sistema Contable - Modulo de Finanzas (Libro Diario SUNAT)
+title Motor Contable Transaccional - COMERCIAL ANDINA S.A.C.
 cd /d "%~dp0"
-echo Iniciando Sistema Contable - Modulo de Finanzas (Libro Diario SUNAT)...
-python backend\app.py
+echo Iniciando Motor Contable Transaccional - COMERCIAL ANDINA S.A.C....
+if exist .venv\Scripts\python.exe (
+  .venv\Scripts\python.exe backend\app.py
+) else (
+  python backend\app.py
+)
 pause
