@@ -24,3 +24,15 @@ venv/
 .DS_Store
 Thumbs.db
 *.log
+
+# Configuración local y archivos auxiliares de SQLite
+.env
+.env.*
+*.db-wal
+*.db-shm
+*.sqlite-*
+*.sqlite3-*
+*.pem
+*.key
+node_modules/
+.coverage.*

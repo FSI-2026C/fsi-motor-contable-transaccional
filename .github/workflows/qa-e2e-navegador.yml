@@ -7,14 +7,20 @@ on:
     branches: [develop, main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   e2e-ui-playwright:
-    name: E2E - Flujo Contador en Chromium (Registro, Destino, Extorno y Auditoría)
+    name: E2E - Contabilidad e integración ERP con Chromium
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Descargar código fuente
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Configurar Python 3.12
         uses: actions/setup-python@v5
@@ -23,11 +29,11 @@ jobs:
 
       - name: Instalar Playwright y navegador Chromium
         run: |
-          pip install playwright pytest
-          playwright install chromium --with-deps
+          python -m pip install -r requirements-qa.txt
+          python -m playwright install --with-deps chromium
 
       - name: Ejecutar pruebas End-to-End en interfaz real
-        run: pytest tests/test_e2e_ui.py -v
+        run: python -m pytest tests/test_e2e_ui.py -v --junitxml=evidencias_e2e/resultados.xml
 
       - name: Subir capturas de evidencia E2E como Artifact
         if: always()
@@ -35,4 +41,5 @@ jobs:
         with:
           name: evidencias-e2e-screenshots
           path: evidencias_e2e/
+          if-no-files-found: error
           retention-days: 14

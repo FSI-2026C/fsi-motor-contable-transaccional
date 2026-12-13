@@ -7,27 +7,33 @@ on:
     branches: [develop, main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   lint-y-seguridad-sast:
     name: 1. QA Estático (Ruff Lint, JS Check y Seguridad SAST Bandit)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Descargar código fuente
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Configurar Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Configurar Node.js 20
+      - name: Configurar Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Instalar herramientas QA (ruff, bandit)
-        run: pip install -r requirements-qa.txt
+        run: python -m pip install -r requirements-qa.txt
 
       - name: Análisis estático Python (Ruff)
         run: ruff check backend tests --select E,F,W --ignore E501,E402
@@ -37,12 +43,13 @@ jobs:
 
       - name: Verificar sintaxis JavaScript del frontend
         run: |
-          node --check frontend/static/js/pcge.js
-          node --check frontend/static/js/app.js
+          for archivo in frontend/static/js/*.js; do
+            node --check "$archivo"
+          done
 
       - name: Verificar políticas Definition of Done (sin archivos .db ni secretos)
         run: |
-          PROHIBIDOS=$(git ls-files '*.db' '*.sqlite' '*.sqlite3' '.env' '*.pyc')
+          PROHIBIDOS=$(git ls-files '*.db' '*.db-*' '*.sqlite*' '.env*' '*/.env*' '*.pyc' '*.pem' '*.key' '.venv/*' 'venv/*' 'node_modules/*' '.erp-local/*' 'evidencias_e2e/*' 'reportes_qa/*')
           if [ -n "$PROHIBIDOS" ]; then
             echo "ERROR DoD: Archivos prohibidos detectados en el repositorio:"
             echo "$PROHIBIDOS"
@@ -54,6 +61,7 @@ jobs:
     name: 2. QA Pruebas y Cobertura (Python ${{ matrix.python-version }})
     needs: lint-y-seguridad-sast
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -62,6 +70,8 @@ jobs:
     steps:
       - name: Descargar código fuente
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Configurar Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -69,11 +79,11 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Instalar herramientas de pruebas y cobertura
-        run: pip install -r requirements-qa.txt
+        run: python -m pip install -r requirements-qa.txt
 
       - name: Ejecutar suite QA con pytest + Quality Gate de cobertura (>= 75%)
         run: |
-          pytest tests/test_motor_contable.py tests/test_api_integracion.py tests/test_rendimiento_y_reglas_sunat.py \
+          python -m pytest tests --ignore=tests/test_e2e_ui.py \
             -v \
             --cov=backend \
             --cov-report=term-missing \
@@ -83,19 +93,17 @@ jobs:
             --cov-fail-under=75
 
       - name: Publicar resumen QA en GitHub Step Summary
-        if: always() && matrix.python-version == '3.12'
+        if: always()
         run: |
-          echo "## Reporte Automático QA — Motor Contable Transaccional" >> $GITHUB_STEP_SUMMARY
-          echo "- **Python Matrix:** 3.11 y 3.12" >> $GITHUB_STEP_SUMMARY
-          echo "- **Suites ejecutadas:** Unitarias SUNAT, Integración API REST y Casos Borde / Carga ACID (150 transacciones)" >> $GITHUB_STEP_SUMMARY
-          echo "- **Quality Gate Cobertura:** >= 75% sobre \`backend/\`" >> $GITHUB_STEP_SUMMARY
-          echo "- **Reportes generados:** \`coverage_html\`, \`coverage.xml\` y \`junit_results.xml\` (disponibles en Artifacts)" >> $GITHUB_STEP_SUMMARY
+          echo "## QA en Python ${{ matrix.python-version }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Estado antes de subir artefactos · ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Umbral de cobertura del backend · 75 %" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Subir reportes HTML/XML de QA como Artifact
-        if: always() && matrix.python-version == '3.12'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: reportes-qa-cobertura-junit
+          name: reportes-qa-cobertura-junit-${{ matrix.python-version }}
           path: reportes_qa/
           retention-days: 14
 
@@ -103,17 +111,20 @@ jobs:
     name: 3. QA Contrato BD Relacional y Validador Formato PLE 5.1
     needs: pruebas-matriz-y-cobertura
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Descargar código fuente
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Configurar Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Validar esquema SQLite y generar evidencia oficial PLE Formato 5.1
+      - name: Validar esquema SQLite y generar evidencia estructural PLE Formato 5.1
         run: |
           mkdir -p evidencias_ple
           python -c "
@@ -134,11 +145,12 @@ jobs:
           for idx, l in enumerate(lineas, start=1):
               campos = l.split('|')
               assert len(campos) == 22 and campos[-1] == '', f'Línea {idx} inválida en PLE 5.1'
-          print(f'OK: Archivo PLE generado y validado -> {nombre} ({len(lineas)} líneas conformes a SUNAT 5.1)')
+          print(f'OK: Archivo PLE generado y validado -> {nombre} ({len(lineas)} líneas con estructura 5.1)')
           os.unlink(tmp.name)
           "
 
-      - name: Subir archivo PLE 5.1 validado como Artifact QA
+      - name: Conservar archivo PLE generado
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: evidencia-ple-sunat-5-1
