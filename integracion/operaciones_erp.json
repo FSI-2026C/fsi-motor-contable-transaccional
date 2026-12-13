@@ -1,0 +1,186 @@
+[
+  {
+    "version": "1.0",
+    "empresa": "DEMO-01",
+    "modulo": "VENTAS",
+    "evento_externo": "EV-001",
+    "tipo_operacion": "VENTA_CREDITO",
+    "fecha_economica": "2026-06-11",
+    "fecha_contable": "2026-06-11",
+    "moneda": "PEN",
+    "documento": {
+      "tipo": "01",
+      "numero": "FD01-0001"
+    },
+    "tercero": {
+      "ruc": "00000000001",
+      "razon_social": "TERCERO DEMO 1"
+    },
+    "importes": {
+      "base": "1000.00",
+      "igv": "180.00",
+      "total": "1180.00"
+    }
+  },
+  {
+    "version": "1.0",
+    "empresa": "DEMO-01",
+    "modulo": "COMPRAS",
+    "evento_externo": "EV-002",
+    "tipo_operacion": "COMPRA_MERCADERIA",
+    "fecha_economica": "2026-06-12",
+    "fecha_contable": "2026-06-12",
+    "moneda": "PEN",
+    "documento": {
+      "tipo": "01",
+      "numero": "FD01-0002"
+    },
+    "tercero": {
+      "ruc": "00000000002",
+      "razon_social": "TERCERO DEMO 2"
+    },
+    "importes": {
+      "base": "2000.00",
+      "igv": "360.00",
+      "total": "2360.00"
+    }
+  },
+  {
+    "version": "1.0",
+    "empresa": "DEMO-01",
+    "modulo": "TESORERIA",
+    "evento_externo": "EV-003",
+    "tipo_operacion": "COBRO_BANCARIO",
+    "fecha_economica": "2026-06-13",
+    "fecha_contable": "2026-06-13",
+    "moneda": "PEN",
+    "documento": {
+      "tipo": "00",
+      "numero": "OP-0003"
+    },
+    "tercero": {
+      "ruc": "00000000001",
+      "razon_social": "TERCERO DEMO 1"
+    },
+    "importes": {
+      "base": "1180.00",
+      "igv": "0.00",
+      "total": "1180.00"
+    }
+  },
+  {
+    "version": "1.0",
+    "empresa": "DEMO-01",
+    "modulo": "COMPRAS",
+    "evento_externo": "EV-004",
+    "tipo_operacion": "COMPRA_SERVICIO",
+    "fecha_economica": "2026-06-14",
+    "fecha_contable": "2026-06-14",
+    "moneda": "PEN",
+    "documento": {
+      "tipo": "01",
+      "numero": "FD01-0004"
+    },
+    "tercero": {
+      "ruc": "00000000004",
+      "razon_social": "TERCERO DEMO 4"
+    },
+    "importes": {
+      "base": "500.00",
+      "igv": "90.00",
+      "total": "590.00"
+    }
+  },
+  {
+    "version": "1.0",
+    "empresa": "DEMO-01",
+    "modulo": "VENTAS",
+    "evento_externo": "EV-005",
+    "tipo_operacion": "VENTA_CREDITO",
+    "fecha_economica": "2026-06-15",
+    "fecha_contable": "2026-06-15",
+    "moneda": "PEN",
+    "documento": {
+      "tipo": "01",
+      "numero": "FD01-0005"
+    },
+    "tercero": {
+      "ruc": "00001",
+      "razon_social": "TERCERO DEMO 5"
+    },
+    "importes": {
+      "base": "1000.00",
+      "igv": "180.00",
+      "total": "1180.00"
+    }
+  },
+  {
+    "version": "1.0",
+    "empresa": "DEMO-01",
+    "modulo": "VENTAS",
+    "evento_externo": "EV-006",
+    "tipo_operacion": "VENTA_CREDITO",
+    "fecha_economica": "2026-06-16",
+    "fecha_contable": "2026-06-16",
+    "moneda": "PEN",
+    "documento": {
+      "tipo": "01",
+      "numero": "FD01-0006"
+    },
+    "tercero": {
+      "ruc": "00000000006",
+      "razon_social": "TERCERO DEMO 6"
+    },
+    "importes": {
+      "base": "1000.00",
+      "igv": "180.00",
+      "total": "1180.01"
+    }
+  },
+  {
+    "version": "1.0",
+    "empresa": "DEMO-01",
+    "modulo": "VENTAS",
+    "evento_externo": "EV-007",
+    "tipo_operacion": "VENTA_CREDITO",
+    "fecha_economica": "2026-06-31",
+    "fecha_contable": "2026-06-17",
+    "moneda": "PEN",
+    "documento": {
+      "tipo": "01",
+      "numero": "FD01-0007"
+    },
+    "tercero": {
+      "ruc": "00000000007",
+      "razon_social": "TERCERO DEMO 7"
+    },
+    "importes": {
+      "base": "1000.00",
+      "igv": "180.00",
+      "total": "1180.00"
+    }
+  },
+  {
+    "version": "1.0",
+    "empresa": "DEMO-01",
+    "modulo": "LOGISTICA",
+    "evento_externo": "EV-008",
+    "tipo_operacion": "VENTA_CREDITO",
+    "fecha_economica": "2026-06-18",
+    "fecha_contable": "2026-06-18",
+    "moneda": "PEN",
+    "documento": {
+      "tipo": "01",
+      "numero": "FD01-0008"
+    },
+    "tercero": {
+      "ruc": "00000000008",
+      "razon_social": "TERCERO DEMO 8"
+    },
+    "importes": {
+      "base": "1000.00",
+      "igv": "180.00",
+      "total": "1180.00"
+    }
+  }
+]

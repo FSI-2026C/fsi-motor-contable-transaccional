@@ -7,13 +7,20 @@ Implementa:
 - Validación estricta de reglas contables y tributarias SUNAT.
 - Inmutabilidad contable mediante Extorno / Contra-asiento automático.
 - Cierre y reapertura de períodos contables.
-- Generación del archivo oficial PLE Formato 5.1 (.txt delimitado por pipes '|').
+- Generación del archivo PLE Formato 5.1 (.txt delimitado por pipes '|').
 """
 
 import os
 import re
 import sqlite3
-from datetime import datetime
+from contextlib import closing, contextmanager, nullcontext
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+
+if __package__:
+    from .reglas_contables import GLOSAS
+else:
+    from reglas_contables import GLOSAS
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(BACKEND_DIR)
@@ -157,7 +164,7 @@ class MotorContable:
                 ("2026-06",),
             )
 
-            # Sembrar catálogo oficial PCGE
+            # Sembrar catálogo PCGE
             cur.executemany(
                 "INSERT OR IGNORE INTO cuentas_pcge (codigo, clase, denominacion) VALUES (?, ?, ?)",
                 CATALOGO_PCGE_BASE,
@@ -166,56 +173,62 @@ class MotorContable:
         finally:
             conn.close()
 
-        if cargar_semilla and len(self.listar_asientos()) == 0:
-            for asiento in ASIENTOS_SEMILLA:
-                self.registrar_asiento(asiento, usuario="sistema_inicial")
+        if cargar_semilla:
+            with self.transaccion() as conn:
+                if not conn.execute("SELECT 1 FROM asientos_cabecera LIMIT 1").fetchone() and not self.hay_operaciones_erp(conn):
+                    for asiento in ASIENTOS_SEMILLA:
+                        self.registrar_en_transaccion(conn, asiento, usuario="sistema_inicial")
 
-    def reiniciar_datos(self):
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute("DELETE FROM asientos_detalle")
-            conn.execute("DELETE FROM asientos_cabecera")
-            conn.execute("DELETE FROM auditoria_transacciones")
-            conn.execute("DELETE FROM periodos_contables")
-            conn.execute(
-                "INSERT INTO periodos_contables (periodo, estado) VALUES ('2026-06', 'ABIERTO')"
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+    @staticmethod
+    def hay_operaciones_erp(conn):
+        return conn.execute("SELECT 1 FROM operaciones_origen LIMIT 1").fetchone() is not None
 
-        for asiento in ASIENTOS_SEMILLA:
-            self.registrar_asiento(asiento, usuario="sistema_inicial")
+    @staticmethod
+    def validar_restauracion():
+        raise ErrorValidacionContable("La restauración destructiva está deshabilitada.")
 
-    def _validar_asiento(self, conn: sqlite3.Connection, data: dict):
-        cuo = str(data.get("cuo", "")).strip()
-        fecha = str(data.get("fecha", "")).strip()
-        libro = str(data.get("libro_sunat", "")).strip()
-        tipo_doc = str(data.get("tipo_doc", "")).strip()
-        num_doc = str(data.get("num_doc", "")).strip()
-        ruc = str(data.get("ruc_tercero", "")).strip()
-        glosa = str(data.get("glosa", "")).strip()
+    @staticmethod
+    def validar_periodo(periodo):
+        if not isinstance(periodo, str) or not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", periodo) or periodo.startswith("0000"):
+            raise ErrorValidacionContable("El período debe indicar año y mes válidos (AAAA-MM).")
+
+    @staticmethod
+    def validar_texto(valor):
+        if not isinstance(valor, str) or any(ord(c) < 32 for c in valor):
+            raise ErrorValidacionContable("Se esperaba texto sin caracteres de control.")
+        return valor.strip()
+
+    def _validar_asiento(self, conn: sqlite3.Connection, data: dict, *, exigir_periodo: bool):
+        cuo = self.validar_texto(data.get("cuo", ""))
+        fecha = self.validar_texto(data.get("fecha", ""))
+        libro = self.validar_texto(data.get("libro_sunat", ""))
+        tipo_doc = self.validar_texto(data.get("tipo_doc", ""))
+        num_doc = self.validar_texto(data.get("num_doc", ""))
+        ruc = self.validar_texto(data.get("ruc_tercero", ""))
+        glosa = self.validar_texto(data.get("glosa", ""))
         lineas = data.get("lineas", [])
 
-        if not cuo:
-            raise ErrorValidacionContable("El Código Único de Operación (CUO) es obligatorio.")
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", cuo):
+            raise ErrorValidacionContable("El CUO debe contener entre 1 y 100 letras, números o separadores . _ : -.")
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", fecha):
             raise ErrorValidacionContable("La fecha de operación debe tener formato YYYY-MM-DD.")
+        try:
+            date.fromisoformat(fecha)
+        except ValueError as exc:
+            raise ErrorValidacionContable("La fecha de operación no existe en el calendario.") from exc
         if not libro or not tipo_doc or len(num_doc) < 4:
             raise ErrorValidacionContable("Libro auxiliar, tipo y número de comprobante son obligatorios (SUNAT).")
         if len(glosa) < 8:
             raise ErrorValidacionContable("La glosa descriptiva debe contener al menos 8 caracteres.")
-        if not re.match(r"^\d{11}$", ruc):
+        if not re.fullmatch(r"[0-9]{11}", ruc):
             raise ErrorValidacionContable("El RUC del tercero debe tener exactamente 11 dígitos numéricos.")
 
         periodo = fecha[:7]
         cur = conn.cursor()
         cur.execute("SELECT estado FROM periodos_contables WHERE periodo = ?", (periodo,))
         row_per = cur.fetchone()
+        if exigir_periodo and row_per is None:
+            raise ErrorValidacionContable(f"El período contable {periodo} no está habilitado.")
         if row_per and row_per["estado"] == "CERRADO":
             raise ErrorValidacionContable(
                 f"El período contable {periodo} se encuentra CERRADO. No se permiten nuevos registros."
@@ -224,8 +237,9 @@ class MotorContable:
         if not isinstance(lineas, list) or len(lineas) < 2:
             raise ErrorValidacionContable("Un asiento contable requiere como mínimo 2 líneas (Cargo y Abono).")
 
-        total_debe = 0.0
-        total_haber = 0.0
+        total_debe = Decimal(0)
+        total_haber = Decimal(0)
+        validadas = []
         tiene_cargo = False
         tiene_abono = False
 
@@ -234,9 +248,11 @@ class MotorContable:
         }
 
         for idx, linea in enumerate(lineas, start=1):
-            cta = str(linea.get("cuenta", "")).strip()
-            debe = round(float(linea.get("debe", 0) or 0), 2)
-            haber = round(float(linea.get("haber", 0) or 0), 2)
+            if not isinstance(linea, dict):
+                raise ErrorValidacionContable("Cada línea debe ser un objeto.")
+            cta = self.validar_texto(linea.get("cuenta", ""))
+            debe = self._importe(linea.get("debe"))
+            haber = self._importe(linea.get("haber"))
 
             if cta not in cuentas_validas:
                 raise ErrorValidacionContable(f"Línea {idx}: La cuenta PCGE '{cta}' no existe en el catálogo.")
@@ -252,8 +268,10 @@ class MotorContable:
             if haber > 0:
                 tiene_abono = True
 
-            total_debe = round(total_debe + debe, 2)
-            total_haber = round(total_haber + haber, 2)
+            total_debe += debe
+            total_haber += haber
+            # El contrato histórico de salida y las columnas REAL usan float.
+            validadas.append({"cuenta": cta, "debe": float(debe), "haber": float(haber)})
 
         if not (tiene_cargo and tiene_abono):
             raise ErrorValidacionContable("El asiento debe contener al menos una cuenta deudora (Debe) y una acreedora (Haber).")
@@ -271,85 +289,93 @@ class MotorContable:
             "tipo_doc": tipo_doc,
             "num_doc": num_doc.upper(),
             "ruc_tercero": ruc,
-            "razon_social": str(data.get("razon_social", "")).strip().upper(),
+            "razon_social": self.validar_texto(data.get("razon_social", "")).upper(),
             "glosa": glosa,
-            "total": total_debe,
-            "lineas": [
-                {
-                    "cuenta": str(linea["cuenta"]).strip(),
-                    "debe": round(float(linea.get("debe", 0) or 0), 2),
-                    "haber": round(float(linea.get("haber", 0) or 0), 2),
-                }
-                for linea in lineas
-            ],
+            "total": float(total_debe),
+            "lineas": validadas,
         }
 
-    def registrar_asiento(self, data: dict, usuario: str = "contador") -> dict:
-        """Registra un asiento contable dentro de una transacción ACID (BEGIN / COMMIT / ROLLBACK)."""
-        conn = self._connect()
+    @staticmethod
+    def _importe(valor) -> Decimal:
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            asiento = self._validar_asiento(conn, data)
-            cur = conn.cursor()
+            monto = Decimal(str(0 if valor is None else valor))
+            if not monto.is_finite() or monto.copy_abs() >= Decimal("10000000000") or monto != monto.quantize(Decimal("0.01")):
+                raise InvalidOperation
+            return monto
+        except InvalidOperation as exc:
+            raise ErrorValidacionContable("Se requiere un importe finito con hasta diez enteros y dos decimales.") from exc
 
-            # Garantizar existencia del período si es un mes nuevo
+    @contextmanager
+    def transaccion(self):
+        """Un único escritor desde la consulta de identidad hasta el commit."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+
+    def registrar_asiento(self, data: dict, usuario: str = "contador") -> dict:
+        """Registro autónomo compatible con la apertura histórica de meses nuevos."""
+        with self.transaccion() as conn:
+            return self.registrar_en_transaccion(conn, data, usuario, exigir_periodo=False)
+
+    def registrar_en_transaccion(
+        self, conn: sqlite3.Connection, data: dict, usuario: str, *, exigir_periodo: bool = True
+    ) -> dict:
+        """Valida y escribe sin confirmar. El llamador controla la transacción."""
+        if not conn.in_transaction:
+            raise RuntimeError("El registro requiere una transacción activa.")
+        asiento = self._validar_asiento(conn, data, exigir_periodo=exigir_periodo)
+        cur = conn.cursor()
+        if not exigir_periodo:
             cur.execute(
                 "INSERT OR IGNORE INTO periodos_contables (periodo, estado) VALUES (?, 'ABIERTO')",
                 (asiento["periodo"],),
             )
 
-            # Verificar que no exista un CUO duplicado
-            cur.execute("SELECT cuo FROM asientos_cabecera WHERE cuo = ?", (asiento["cuo"],))
-            if cur.fetchone():
-                raise ErrorValidacionContable(f"Ya existe un asiento registrado con el código {asiento['cuo']}.")
+        # Verificar que no exista un CUO duplicado
+        cur.execute("SELECT cuo FROM asientos_cabecera WHERE cuo = ?", (asiento["cuo"],))
+        if cur.fetchone():
+            raise ErrorValidacionContable(f"Ya existe un asiento registrado con el código {asiento['cuo']}.")
 
+        cur.execute(
+            """
+            INSERT INTO asientos_cabecera
+            (cuo, periodo, fecha, libro_sunat, tipo_doc, num_doc, ruc_tercero, razon_social, glosa, estado)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'REGISTRADO')
+            """,
+            (
+                asiento["cuo"],
+                asiento["periodo"],
+                asiento["fecha"],
+                asiento["libro_sunat"],
+                asiento["tipo_doc"],
+                asiento["num_doc"],
+                asiento["ruc_tercero"],
+                asiento["razon_social"],
+                asiento["glosa"],
+            ),
+        )
+
+        for idx, linea in enumerate(asiento["lineas"], start=1):
             cur.execute(
                 """
-                INSERT INTO asientos_cabecera
-                (cuo, periodo, fecha, libro_sunat, tipo_doc, num_doc, ruc_tercero, razon_social, glosa, estado)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'REGISTRADO')
+                INSERT INTO asientos_detalle (cuo, item, cuenta_pcge, debe, haber)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (
-                    asiento["cuo"],
-                    asiento["periodo"],
-                    asiento["fecha"],
-                    asiento["libro_sunat"],
-                    asiento["tipo_doc"],
-                    asiento["num_doc"],
-                    asiento["ruc_tercero"],
-                    asiento["razon_social"],
-                    asiento["glosa"],
-                ),
+                (asiento["cuo"], idx, linea["cuenta"], linea["debe"], linea["haber"]),
             )
 
-            for idx, linea in enumerate(asiento["lineas"], start=1):
-                cur.execute(
-                    """
-                    INSERT INTO asientos_detalle (cuo, item, cuenta_pcge, debe, haber)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (asiento["cuo"], idx, linea["cuenta"], linea["debe"], linea["haber"]),
-                )
-
-            cur.execute(
-                """
-                INSERT INTO auditoria_transacciones (usuario, accion, cuo_afectado, detalle)
-                VALUES (?, 'REGISTRO_ASIENTO', ?, ?)
-                """,
-                (
-                    usuario,
-                    asiento["cuo"],
-                    f"Registro de asiento ({asiento['libro_sunat']}) por S/ {asiento['total']:.2f} - Doc. {asiento['num_doc']}",
-                ),
-            )
-
-            conn.commit()
-            return asiento
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+        cur.execute(
+            """
+            INSERT INTO auditoria_transacciones (usuario, accion, cuo_afectado, detalle)
+            VALUES (?, 'REGISTRO_ASIENTO', ?, ?)
+            """,
+            (
+                usuario,
+                asiento["cuo"],
+                f"Registro de asiento ({asiento['libro_sunat']}) por S/ {asiento['total']:.2f} - Doc. {asiento['num_doc']}",
+            ),
+        )
+        return asiento
 
     def extornar_asiento(self, cuo_original: str, motivo: str = "", usuario: str = "contador") -> dict:
         """
@@ -384,6 +410,8 @@ class MotorContable:
             detalles_orig = cur.fetchall()
 
             cuo_extorno = f"EXT-{cuo_original}"
+            if cur.execute("SELECT 1 FROM asientos_cabecera WHERE cuo=?", (cuo_extorno,)).fetchone():
+                raise ErrorValidacionContable("Ya existe el CUO del contra-asiento.")
             glosa_ext = f"EXTORNO DE {cuo_original}: {motivo.strip() or orig['glosa']}"
 
             # Marcar original como EXTORNADO
@@ -444,6 +472,7 @@ class MotorContable:
             conn.close()
 
     def cambiar_estado_periodo(self, periodo: str, nuevo_estado: str, usuario: str = "contador") -> dict:
+        self.validar_periodo(periodo)
         if nuevo_estado not in ("ABIERTO", "CERRADO"):
             raise ErrorValidacionContable("Estado de período inválido.")
 
@@ -500,22 +529,40 @@ class MotorContable:
         finally:
             conn.close()
 
-    def listar_asientos(self, periodo: str = None) -> list:
-        conn = self._connect()
-        try:
+    @contextmanager
+    def lectura(self):
+        """Una instantánea común aunque otra petición registre asientos en paralelo."""
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN")
+            yield conn
+
+    def listar_asientos(self, periodo: str = None, *, conexion=None) -> list:
+        with (nullcontext(conexion) if conexion is not None else closing(self._connect())) as conn:
             cur = conn.cursor()
+            query = """SELECT c.*, o.evento_externo AS evento_erp, origen.evento_externo AS evento_extornado
+                       FROM asientos_cabecera c
+                       LEFT JOIN operaciones_origen o ON o.cuo = c.cuo
+                       LEFT JOIN operaciones_origen origen ON origen.cuo = c.cuo_referencia"""
             if periodo:
-                cur.execute(
-                    "SELECT * FROM asientos_cabecera WHERE periodo = ? ORDER BY fecha ASC, creado_en ASC, cuo ASC",
-                    (periodo,),
-                )
-            else:
-                cur.execute("SELECT * FROM asientos_cabecera ORDER BY fecha ASC, creado_en ASC, cuo ASC")
+                query += " WHERE c.periodo = ?"
+            query += " ORDER BY c.fecha, c.creado_en, c.cuo"
+            cur.execute(query, (periodo,) if periodo else ())
             cabeceras = cur.fetchall()
 
             resultado = []
             for c in cabeceras:
                 item = dict(c)
+                # Mantener los valores de origen en la API, incluidos los contra-asientos.
+                if item["evento_erp"] or item["evento_extornado"]:
+                    tercero = re.fullmatch(r"TERCERO DEMO ([124])", item["razon_social"])
+                    if tercero and item["ruc_tercero"] == tercero[1].zfill(11):
+                        item["tercero_presentacion"] = f"TERCERO DE PRUEBA {tercero[1]}"
+                    prefijo = f"EXTORNO DE {item['cuo_referencia']}: " if item["evento_extornado"] else ""
+                    for tipo, descripcion in GLOSAS.items():
+                        anterior = f"Demo ERP {tipo.replace('_', ' ')} {item['num_doc']}"
+                        if item["glosa"] == prefijo + anterior:
+                            item["glosa_presentacion"] = prefijo + descripcion + " (glosa histórica normalizada)"
+                            break
                 cur.execute(
                     """
                     SELECT d.item, d.cuenta_pcge AS cuenta, p.denominacion, d.debe, d.haber
@@ -529,12 +576,9 @@ class MotorContable:
                 item["lineas"] = [dict(r) for r in cur.fetchall()]
                 resultado.append(item)
             return resultado
-        finally:
-            conn.close()
 
-    def obtener_libro_mayor(self, periodo: str = None) -> list:
-        conn = self._connect()
-        try:
+    def obtener_libro_mayor(self, periodo: str = None, *, conexion=None) -> list:
+        with (nullcontext(conexion) if conexion is not None else closing(self._connect())) as conn:
             cur = conn.cursor()
             query = """
                 SELECT p.codigo,
@@ -560,8 +604,6 @@ class MotorContable:
                 d["naturaleza"] = "Deudor" if saldo > 0 else ("Acreedor" if saldo < 0 else "Saldada")
                 rows.append(d)
             return rows
-        finally:
-            conn.close()
 
     def obtener_periodos(self) -> list:
         conn = self._connect()
@@ -592,10 +634,11 @@ class MotorContable:
 
     def generar_ple_5_1(self, ruc_empresa: str = "20601849211", periodo: str = "2026-06", usuario: str = "contador") -> tuple:
         """
-        Genera el archivo oficial de texto PLE SUNAT Formato 5.1 (Libro Diario)
+        Genera el archivo de texto PLE SUNAT Formato 5.1 (Libro Diario)
         Nombre estándar: LE[RUC][AAAAMM]00050100001111.txt
-        Campos separados por pipe '|' según estructura oficial SUNAT.
+        Campos separados por pipe '|' según formato simplificado.
         """
+        self.validar_periodo(periodo)
         asientos = self.listar_asientos(periodo=periodo)
         periodo_ple = periodo.replace("-", "") + "00"
         lineas_txt = []
@@ -610,7 +653,7 @@ class MotorContable:
 
             for idx, linea in enumerate(a["lineas"], start=1):
                 correlativo = f"M{idx:04d}"
-                # Estructura oficial simplificada 21 campos Formato 5.1 PLE SUNAT
+                # Estructura simplificada 21 campos Formato 5.1 PLE SUNAT
                 campos = [
                     periodo_ple,                   # 1. Período (AAAAMM00)
                     a["cuo"],                      # 2. Código Único de Operación (CUO)
@@ -627,13 +670,14 @@ class MotorContable:
                     fecha_ddmmyyyy,                # 13. Fecha contable
                     "",                            # 14. Fecha de vencimiento
                     fecha_ddmmyyyy,                # 15. Fecha de operación o emisión
-                    a["glosa"].replace("|", " "),  # 16. Glosa o descripción de la operación
+                    a.get("glosa_presentacion", a["glosa"]),  # 16. Glosa o descripción de la operación
                     "",                            # 17. Glosa referencial
                     f"{linea['debe']:.2f}",        # 18. Movimientos del Debe
                     f"{linea['haber']:.2f}",       # 19. Movimientos del Haber
                     "",                            # 20. Dato estructurado (Libro Auxiliar)
                     "1",                           # 21. Estado de la operación (1 = vigente)
                 ]
+                campos = [re.sub(r"[|\r\n]", " ", campo) for campo in campos]
                 lineas_txt.append("|".join(campos) + "|")
 
         nombre_archivo = f"LE{ruc_empresa}{periodo_ple}050100001111.txt"

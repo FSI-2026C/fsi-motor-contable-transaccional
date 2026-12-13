@@ -64,3 +64,28 @@ CREATE TABLE IF NOT EXISTS auditoria_transacciones (
 CREATE INDEX IF NOT EXISTS idx_asientos_periodo ON asientos_cabecera(periodo);
 CREATE INDEX IF NOT EXISTS idx_detalle_cuo ON asientos_detalle(cuo);
 CREATE INDEX IF NOT EXISTS idx_detalle_cuenta ON asientos_detalle(cuenta_pcge);
+
+-- Persistencia SQLite. Equivalente local de F2I_OPERACION.
+-- Solo hay estados finales. La reserva de escritura se toma antes de buscar la identidad.
+CREATE TABLE IF NOT EXISTS operaciones_origen (
+    id                  INTEGER PRIMARY KEY,
+    empresa             TEXT NOT NULL,
+    modulo              TEXT NOT NULL,
+    evento_externo      TEXT NOT NULL,
+    contenido_json      TEXT NOT NULL,
+    huella_sha256       TEXT NOT NULL CHECK (length(huella_sha256) = 64),
+    estado              TEXT NOT NULL CHECK (estado IN ('REGISTRADA', 'RECHAZADA')),
+    cuo                 TEXT UNIQUE REFERENCES asientos_cabecera(cuo),
+    procesada_en        TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (empresa, modulo, evento_externo),
+    CHECK ((estado = 'REGISTRADA' AND cuo IS NOT NULL) OR
+           (estado = 'RECHAZADA' AND cuo IS NULL))
+);
+
+-- F2C_ERROR_PROCESO. Un diagnóstico por rechazo en esta versión del contrato.
+CREATE TABLE IF NOT EXISTS errores_procesamiento (
+    operacion_id        INTEGER PRIMARY KEY REFERENCES operaciones_origen(id),
+    codigo              TEXT NOT NULL,
+    descripcion         TEXT NOT NULL,
+    registrado_en       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

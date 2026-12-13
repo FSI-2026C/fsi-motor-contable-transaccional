@@ -5,10 +5,13 @@ on:
     branches: [develop, main]
     types: [opened, edited, synchronize, reopened]
 
+permissions: {}
+
 jobs:
   validar-convenciones-pr:
-    name: Validar Rama, Título, Descripción y Checklist DoD
+    name: Validar rama, título y longitud de la descripción
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Validar reglas de docs/flujo-de-trabajo.md
@@ -29,10 +32,10 @@ jobs:
           errores = []
 
           if not re.match(r'^(feat|fix|docs|chore|test):\s+.+', title):
-              errores.append(f'Título inválido: \"{title}\". Debe iniciar con feat:, fix:, docs:, chore: o test:')
+              errores.append(f'Título inválido. Debe iniciar con feat:, fix:, docs:, chore: o test:')
 
           if base == 'develop' and not re.match(r'^(feat|fix|docs|chore|test)/[a-z0-9-]+$', head):
-              errores.append(f'Nombre de rama origen inválido: \"{head}\". Usar formato feat/descripcion-sin-acentos')
+              errores.append(f'Nombre de rama origen inválido. Usar formato feat/descripcion-sin-acentos')
 
           if len(body) < 25:
               errores.append('La descripción del PR es demasiado corta; completar la plantilla oficial de PR.')
@@ -43,5 +46,5 @@ jobs:
                   print('-', e)
               sys.exit(1)
 
-          print(f'OK: PR válido ({head} -> {base}) | \"{title}\"')
+          print('OK: convenciones del PR verificadas')
           "

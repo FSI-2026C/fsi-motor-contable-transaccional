@@ -1,9 +1,4 @@
-/**
- * Controlador Frontend del Motor Contable Transaccional (SUNAT Formato 5.1)
- * Se sincroniza con la API REST Python + SQLite cuando se ejecuta app.py,
- * con respaldo en localStorage si se abre index.html directamente.
- */
-
+// Motor Contable Transaccional · Libro Diario, Mayor y auditoría del servidor.
 let catalogoPcge = [...CATALOGO_PCGE_DEFAULT];
 let asientos = [];
 let auditoria = [];
@@ -14,6 +9,20 @@ const RUC_EMPRESA = "20601849211";
 let formLines = [];
 let plantillaActual = "venta";
 let backendActivo = false;
+let mayorServidor = [];
+const modoArchivo = location.protocol === "file:";
+function cambiarConexion(activa) {
+  backendActivo = activa;
+  document.getElementById("aviso-conexion").hidden = activa;
+  document.getElementById("btn-grabar-asiento").disabled = !activa || estadoPeriodo === "CERRADO";
+  document.getElementById("btn-toggle-periodo").disabled = !activa;
+}
+
+// Solo para texto y atributos HTML entre comillas, nunca para código ejecutable.
+function escapar(valor) {
+  return String(valor ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
 let cuoPendienteExtorno = null;
 
 function fmtMoney(n) {
@@ -27,32 +36,44 @@ function obtenerNombreCuenta(codigo) {
 
 async function sincronizarEstadoDesdeServidor() {
   try {
-    const res = await fetch(`/api/estado-sistema?periodo=${PERIODO_ACTUAL}`);
+    const res = await fetch(`/api/estado-sistema?periodo=${PERIODO_ACTUAL}`, { cache: "no-store", signal: AbortSignal.timeout(6000) });
     if (!res.ok) throw new Error("Sin servidor");
     const data = await res.json();
     if (data.ok) {
-      backendActivo = true;
       catalogoPcge = data.cuentas_pcge && data.cuentas_pcge.length ? data.cuentas_pcge : [...CATALOGO_PCGE_DEFAULT];
-      asientos = data.asientos || [];
+      asientos = data.asientos.map(a => ({
+        ...a, glosa: a.glosa_presentacion || a.glosa, razon_social: a.tercero_presentacion || a.razon_social
+      }));
       auditoria = data.auditoria || [];
       const perObj = (data.periodos || []).find((p) => p.periodo === PERIODO_ACTUAL);
       estadoPeriodo = perObj ? perObj.estado : "ABIERTO";
-      localStorage.setItem("motor_contable_asientos", JSON.stringify(asientos));
-      localStorage.setItem("motor_contable_periodo", estadoPeriodo);
+      mayorServidor = data.mayor;
+      cambiarConexion(true);
       return true;
     }
-  } catch (e) {
-    backendActivo = false;
+  } catch {
+    // Ante una pérdida de conexión no se confirman acciones desde el navegador.
   }
+  cambiarConexion(false);
+  return false;
+}
 
-  // Modo respaldo local (apertura directa de index.html)
-  const localAsientos = localStorage.getItem("motor_contable_asientos");
-  asientos = localAsientos ? JSON.parse(localAsientos) : JSON.parse(JSON.stringify(ASIENTOS_RESPALDO_LOCAL));
-  estadoPeriodo = localStorage.getItem("motor_contable_periodo") || "ABIERTO";
-  const localAud = localStorage.getItem("motor_contable_auditoria");
-  auditoria = localAud ? JSON.parse(localAud) : [
-    { id: 1, fecha_hora: "2026-06-05 09:00:00", usuario: "sistema_inicial", accion: "REGISTRO_ASIENTO", cuo_afectado: "CUO-0001", detalle: "Carga inicial de asientos modelo SUNAT 5.1" }
-  ];
+async function enviarOperacion(ruta, cuerpo) {
+  try {
+    const respuesta = await fetch(ruta, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(cuerpo), signal: AbortSignal.timeout(10000)
+    });
+    const datos = await respuesta.json();
+    if (!respuesta.ok || !datos.ok) {
+      showToast(datos.error || "No se pudo procesar la operación.");
+      return false;
+    }
+    if (await sincronizarEstadoDesdeServidor()) return true;
+  } catch {
+    cambiarConexion(false);
+  }
+  showToast("No se pudo confirmar el estado. Consulte el Diario antes de reintentar.");
   return false;
 }
 
@@ -60,7 +81,8 @@ async function initApp() {
   await sincronizarEstadoDesdeServidor();
   cargarPlantilla("venta");
   const params = new URLSearchParams(window.location.search);
-  setView(params.get("view") || "1");
+  const vista = params.get("view");
+  setView(/^[1-5]$/.test(vista) ? vista : "1");
 }
 
 function setView(v) {
@@ -76,12 +98,18 @@ function setView(v) {
     "1": "Formato 5.1: Libro Diario",
     "2": "Registro de Asiento Contable Diario",
     "3": "Formato 6.1: Libro Mayor (Saldos por Cuenta PCGE)",
-    "4": "Control de Período Contable y Auditoría Transaccional"
+    "4": "Control de Período Contable y Auditoría Transaccional",
+    "5": "Integración ERP"
   };
   document.getElementById("page-heading").textContent = headings[v] || headings["1"];
 
+  document.querySelector(".workspace > .summary-strip").classList.toggle("oculta", v === "5");
+  if (v === "5") operacionesERP.consultar();
+
   if (v === "2") {
-    const nextNum = String(asientos.length + 1).padStart(4, "0");
+    const ultimo = asientos.reduce((max, a) => /^CUO-[0-9]{1,12}$/.test(a.cuo) ?
+      Math.max(max, Number(a.cuo.slice(4))) : max, 0);
+    const nextNum = String(ultimo + 1).padStart(4, "0");
     document.getElementById("f-cuo").value = `CUO-${nextNum}`;
     validarReglasEnVivo();
   }
@@ -122,7 +150,7 @@ function actualizarIndicadoresYPeriodo() {
   const closedAlert = document.getElementById("form-closed-alert");
   const btnSave = document.getElementById("btn-grabar-asiento");
   if (closedAlert) closedAlert.style.display = isClosed ? "block" : "none";
-  if (btnSave) btnSave.disabled = isClosed;
+  if (btnSave) btnSave.disabled = isClosed || !backendActivo;
 }
 
 /* ==================== VISTA 1: LIBRO DIARIO (FORMATO 5.1) ==================== */
@@ -172,29 +200,30 @@ function renderLibroDiario() {
       rowClass = "entry-extorno";
     }
 
+    if (a.evento_erp) tagHtml += ' <span class="status-tag info">ERP · ' + escapar(a.evento_erp) + '</span>';
     const puedeExtornar = estado === "REGISTRADO" && estadoPeriodo === "ABIERTO";
     const btnExtorno = puedeExtornar
-      ? `<button class="btn btn-sm btn-danger no-print" onclick="abrirModalExtorno('${a.cuo}')">Extornar</button>`
+      ? `<button class="btn btn-sm btn-danger no-print" data-cuo="${escapar(a.cuo)}" onclick="abrirModalExtorno(this.dataset.cuo)">Extornar</button>`
       : "";
 
     if (mode === "resumen") {
-      const cuentasResumen = (a.lineas || []).map((l) => l.cuenta).join(", ");
+      const cuentasResumen = (a.lineas || []).map((l) => escapar(l.cuenta)).join(", ");
       html += `
         <tr class="${rowClass}">
-          <td class="code-col"><strong>${a.cuo}</strong></td>
-          <td>${a.fecha}</td>
+          <td class="code-col"><strong>${escapar(a.cuo)}</strong></td>
+          <td>${escapar(a.fecha)}</td>
           <td>
-            <div style="font-weight:600;">${a.glosa}</div>
-            <div style="font-size:11.5px; color:#6b7280;">RUC ${a.ruc_tercero || "-"} · ${a.razon_social || ""}</div>
+            <div style="font-weight:600;">${escapar(a.glosa)}</div>
+            <div style="font-size:11.5px; color:#6b7280;">RUC ${escapar(a.ruc_tercero || "-")} · ${escapar(a.razon_social || "")}</div>
           </td>
           <td>
-            <div>${a.num_doc}</div>
-            <div style="font-size:11px; color:#6b7280;">${a.libro_sunat}</div>
+            <div>${escapar(a.num_doc)}</div>
+            <div style="font-size:11px; color:#6b7280;">${escapar(a.libro_sunat)}</div>
           </td>
           <td class="code-col">${cuentasResumen}</td>
           <td>
             ${tagHtml}
-            <button class="btn btn-sm no-print" style="margin-left:6px;" onclick="verVoucher('${a.cuo}')">Comprobante</button>
+            <button class="btn btn-sm no-print" style="margin-left:6px;" data-cuo="${escapar(a.cuo)}" onclick="verVoucher(this.dataset.cuo)">Comprobante</button>
             ${btnExtorno}
           </td>
           <td class="num"><strong>${fmtMoney(asientoDebe)}</strong></td>
@@ -206,11 +235,11 @@ function renderLibroDiario() {
         <tr class="entry-header ${rowClass}">
           <td colspan="6">
             ${tagHtml}
-            <span style="margin-left:6px;">Asiento <strong>${a.cuo}</strong> | Fecha: ${a.fecha} | ${a.glosa}</span>
-            <span style="font-weight:400; color:#6b7280; margin-left:8px;">(${a.tipo_doc}: ${a.num_doc} — RUC ${a.ruc_tercero || "-"} ${a.razon_social || ""})</span>
+            <span style="margin-left:6px;">Asiento <strong>${escapar(a.cuo)}</strong> | Fecha: ${escapar(a.fecha)} | ${escapar(a.glosa)}</span>
+            <span style="font-weight:400; color:#6b7280; margin-left:8px;">(${escapar(a.tipo_doc)}: ${escapar(a.num_doc)} — RUC ${escapar(a.ruc_tercero || "-")} ${escapar(a.razon_social || "")})</span>
           </td>
           <td colspan="2" style="text-align:right; white-space:nowrap;">
-            <button class="btn btn-sm no-print" onclick="verVoucher('${a.cuo}')">Ver comprobante</button>
+            <button class="btn btn-sm no-print" data-cuo="${escapar(a.cuo)}" onclick="verVoucher(this.dataset.cuo)">Ver comprobante</button>
             ${btnExtorno}
           </td>
         </tr>
@@ -219,12 +248,12 @@ function renderLibroDiario() {
         const esHaber = Number(l.haber) > 0;
         html += `
           <tr class="${rowClass}">
-            <td class="code-col" style="color:#6b7280;">${a.cuo}-${idx + 1}</td>
-            <td>${a.fecha}</td>
-            <td style="color:#374151;">${a.glosa}</td>
-            <td style="font-size:12px; color:#4b5563;">${a.libro_sunat.slice(0, 22)} · <strong>${a.num_doc}</strong></td>
-            <td class="code-col"><strong>${l.cuenta}</strong></td>
-            <td style="${esHaber ? "padding-left:22px; color:#4b5563;" : "font-weight:500; color:#111827;"}">${l.denominacion}</td>
+            <td class="code-col" style="color:#6b7280;">${escapar(a.cuo)}-${idx + 1}</td>
+            <td>${escapar(a.fecha)}</td>
+            <td style="color:#374151;">${escapar(a.glosa)}</td>
+            <td style="font-size:12px; color:#4b5563;">${escapar(a.libro_sunat.slice(0, 22))} · <strong>${escapar(a.num_doc)}</strong></td>
+            <td class="code-col"><strong>${escapar(l.cuenta)}</strong></td>
+            <td style="${esHaber ? "padding-left:22px; color:#4b5563;" : "font-weight:500; color:#111827;"}">${escapar(l.denominacion)}</td>
             <td class="num">${Number(l.debe) > 0 ? fmtMoney(l.debe) : "0.00"}</td>
             <td class="num">${Number(l.haber) > 0 ? fmtMoney(l.haber) : "0.00"}</td>
           </tr>
@@ -268,7 +297,7 @@ function renderLineasFormulario() {
   tbody.innerHTML = formLines
     .map((l, idx) => {
       const opciones = catalogoPcge
-        .map((c) => `<option value="${c.codigo}" ${c.codigo === l.cuenta ? "selected" : ""}>${c.codigo} - ${c.denominacion}</option>`)
+        .map((c) => `<option value="${escapar(c.codigo)}" ${c.codigo === l.cuenta ? "selected" : ""}>${escapar(c.codigo)} - ${escapar(c.denominacion)}</option>`)
         .join("");
       const esCargo = Number(l.debe) >= Number(l.haber);
 
@@ -387,7 +416,7 @@ function validarReglasEnVivo() {
 
   const glosa = (document.getElementById("f-glosa").value || "").trim();
   const fecha = document.getElementById("f-fecha").value;
-  const r3Ok = glosa.length >= 8 && Boolean(fecha);
+  const r3Ok = glosa.length >= 8 && fecha.startsWith(PERIODO_ACTUAL + "-");
 
   const numDoc = (document.getElementById("f-num-doc").value || "").trim();
   const ruc = (document.getElementById("f-ruc").value || "").trim();
@@ -401,7 +430,7 @@ function validarReglasEnVivo() {
 
   document.getElementById("v-r1").textContent = r1Ok ? "[OK] Partida doble (Dif: S/ 0.00)" : `[Error] Descuadre: S/ ${fmtMoney(diff)}`;
   document.getElementById("v-r2").textContent = r2Ok ? `[OK] Cuentas PCGE (${formLines.length})` : "[Error] Falta cargo o abono";
-  document.getElementById("v-r3").textContent = r3Ok ? "[OK] Glosa y Fecha" : "[Error] Completar glosa/fecha";
+  document.getElementById("v-r3").textContent = r3Ok ? "[OK] Glosa y Fecha" : "[Error] Revise la glosa y la fecha de junio de 2026";
   document.getElementById("v-r4").textContent = r4Ok ? `[OK] Doc. ${numDoc} / RUC válido` : "[Error] RUC requiere 11 dígitos";
   document.getElementById("v-r5").textContent = r5Ok ? "[OK] Destino PCGE" : "[Pendiente] Agregar destino (20/94)";
 
@@ -411,6 +440,7 @@ function validarReglasEnVivo() {
 }
 
 async function guardarAsientoSunat() {
+  if (!backendActivo) return showToast("Sin conexión con el servidor.");
   if (estadoPeriodo === "CERRADO") {
     showToast("El período contable está CERRADO. No se pueden registrar asientos.");
     return;
@@ -433,32 +463,7 @@ async function guardarAsientoSunat() {
     lineas: JSON.parse(JSON.stringify(formLines))
   };
 
-  if (backendActivo) {
-    const res = await fetch("/api/asientos", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(nuevo)
-    });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      showToast(data.error || "Error al registrar asiento en el motor contable.");
-      return;
-    }
-    await sincronizarEstadoDesdeServidor();
-  } else {
-    asientos.push(nuevo);
-    auditoria.unshift({
-      id: auditoria.length + 1,
-      fecha_hora: new Date().toLocaleString("sv-SE"),
-      usuario: "contador",
-      accion: "REGISTRO_ASIENTO",
-      cuo_afectado: nuevo.cuo,
-      detalle: `Registro de asiento (${nuevo.libro_sunat}) - Doc. ${nuevo.num_doc}`
-    });
-    localStorage.setItem("motor_contable_asientos", JSON.stringify(asientos));
-    localStorage.setItem("motor_contable_auditoria", JSON.stringify(auditoria));
-  }
-
+  if (!await enviarOperacion("/api/asientos", nuevo)) return;
   setView("1");
   showToast(`Asiento ${nuevo.cuo} registrado en el Libro Diario.`);
 }
@@ -477,51 +482,12 @@ function cerrarModalExtorno() {
 }
 
 async function confirmarExtorno() {
+  if (!backendActivo) return showToast("Sin conexión con el servidor.");
   if (!cuoPendienteExtorno) return;
   const cuo = cuoPendienteExtorno;
   const motivo = (document.getElementById("extorno-motivo").value || "").trim();
 
-  if (backendActivo) {
-    const res = await fetch("/api/asientos/extornar", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cuo, motivo })
-    });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      showToast(data.error || "No se pudo extornar el asiento.");
-      return;
-    }
-    await sincronizarEstadoDesdeServidor();
-  } else {
-    const orig = asientos.find((a) => a.cuo === cuo);
-    if (!orig) return;
-    orig.estado = "EXTORNADO";
-    const contraAsiento = {
-      ...orig,
-      cuo: `EXT-${orig.cuo}`,
-      glosa: `EXTORNO DE ${orig.cuo}: ${motivo || orig.glosa}`,
-      estado: "EXTORNO",
-      lineas: orig.lineas.map((l) => ({
-        cuenta: l.cuenta,
-        denominacion: l.denominacion,
-        debe: l.haber,
-        haber: l.debe
-      }))
-    };
-    asientos.push(contraAsiento);
-    auditoria.unshift({
-      id: auditoria.length + 1,
-      fecha_hora: new Date().toLocaleString("sv-SE"),
-      usuario: "contador",
-      accion: "EXTORNO_ASIENTO",
-      cuo_afectado: contraAsiento.cuo,
-      detalle: `Contra-asiento automático que extorna ${orig.cuo}`
-    });
-    localStorage.setItem("motor_contable_asientos", JSON.stringify(asientos));
-    localStorage.setItem("motor_contable_auditoria", JSON.stringify(auditoria));
-  }
-
+  if (!await enviarOperacion("/api/asientos/extornar", { cuo, motivo })) return;
   cerrarModalExtorno();
   renderTodo();
   showToast(`Extorno generado correctamente (Contra-asiento EXT-${cuo}).`);
@@ -529,22 +495,7 @@ async function confirmarExtorno() {
 
 /* ==================== VISTA 3: LIBRO MAYOR (PCGE) ==================== */
 function renderLibroMayor() {
-  const acum = {};
-  catalogoPcge.forEach((c) => {
-    acum[c.codigo] = { ...c, debe: 0, haber: 0 };
-  });
-
-  asientos.forEach((a) => {
-    (a.lineas || []).forEach((l) => {
-      if (!acum[l.cuenta]) {
-        acum[l.cuenta] = { codigo: l.cuenta, clase: "Cuenta PCGE", denominacion: l.denominacion, debe: 0, haber: 0 };
-      }
-      acum[l.cuenta].debe += Number(l.debe) || 0;
-      acum[l.cuenta].haber += Number(l.haber) || 0;
-    });
-  });
-
-  const cuentasConMovimiento = Object.values(acum).filter((c) => c.debe > 0 || c.haber > 0);
+  const cuentasConMovimiento = mayorServidor.map((c) => ({ ...c, debe: c.total_debe, haber: c.total_haber }));
   const tbody = document.getElementById("mayor-tbody");
   tbody.innerHTML = cuentasConMovimiento
     .map((c) => {
@@ -553,9 +504,9 @@ function renderLibroMayor() {
         diff > 0 ? `${fmtMoney(diff)} (Deudor)` : diff < 0 ? `${fmtMoney(Math.abs(diff))} (Acreedor)` : "0.00 (Saldada)";
       return `
         <tr>
-          <td class="code-col"><strong>${c.codigo}</strong></td>
-          <td style="color:#4b5563;">${c.clase}</td>
-          <td style="font-weight:500;">${c.denominacion}</td>
+          <td class="code-col"><strong>${escapar(c.codigo)}</strong></td>
+          <td style="color:#4b5563;">${escapar(c.clase)}</td>
+          <td style="font-weight:500;">${escapar(c.denominacion)}</td>
           <td class="num">${fmtMoney(c.debe)}</td>
           <td class="num">${fmtMoney(c.haber)}</td>
           <td class="num"><strong>${estadoSaldo}</strong></td>
@@ -590,12 +541,12 @@ function renderAuditoriaYPeriodo() {
       if (ev.accion === "EXPORTACION_PLE") badgeCls = "warn";
       return `
         <tr>
-          <td class="code-col">${ev.id}</td>
-          <td class="code-col">${ev.fecha_hora}</td>
-          <td>${ev.usuario}</td>
-          <td><span class="status-tag ${badgeCls}">${ev.accion}</span></td>
-          <td class="code-col"><strong>${ev.cuo_afectado || "-"}</strong></td>
-          <td>${ev.detalle}</td>
+          <td class="code-col">${escapar(ev.id)}</td>
+          <td class="code-col">${escapar(ev.fecha_hora)}</td>
+          <td>${escapar(ev.usuario === "demo_erp" ? "Integración ERP (histórico)" : ev.usuario)}</td>
+          <td><span class="status-tag ${badgeCls}">${escapar(ev.accion)}</span></td>
+          <td class="code-col"><strong>${escapar(ev.cuo_afectado || "-")}</strong></td>
+          <td>${escapar(ev.detalle)}</td>
         </tr>
       `;
     })
@@ -603,33 +554,9 @@ function renderAuditoriaYPeriodo() {
 }
 
 async function toggleEstadoPeriodo() {
+  if (!backendActivo) return showToast("Sin conexión con el servidor.");
   const nuevoEstado = estadoPeriodo === "ABIERTO" ? "CERRADO" : "ABIERTO";
-  if (backendActivo) {
-    const res = await fetch("/api/periodo/estado", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ periodo: PERIODO_ACTUAL, estado: nuevoEstado })
-    });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      showToast(data.error || "No se pudo cambiar el estado del período.");
-      return;
-    }
-    await sincronizarEstadoDesdeServidor();
-  } else {
-    estadoPeriodo = nuevoEstado;
-    auditoria.unshift({
-      id: auditoria.length + 1,
-      fecha_hora: new Date().toLocaleString("sv-SE"),
-      usuario: "contador",
-      accion: nuevoEstado === "CERRADO" ? "CIERRE_PERIODO" : "REAPERTURA_PERIODO",
-      cuo_afectado: PERIODO_ACTUAL,
-      detalle: `Período ${PERIODO_ACTUAL} actualizado a estado ${nuevoEstado}`
-    });
-    localStorage.setItem("motor_contable_periodo", estadoPeriodo);
-    localStorage.setItem("motor_contable_auditoria", JSON.stringify(auditoria));
-  }
-
+  if (!await enviarOperacion("/api/periodo/estado", { periodo: PERIODO_ACTUAL, estado: nuevoEstado })) return;
   renderTodo();
   showToast(`Período ${PERIODO_ACTUAL} marcado como ${nuevoEstado}.`);
 }
@@ -647,8 +574,8 @@ function verVoucher(cuo) {
       return `
         <tr>
           <td style="padding:6px 8px; border-bottom:1px solid #e5e7eb;">${i + 1}</td>
-          <td style="padding:6px 8px; border-bottom:1px solid #e5e7eb; font-family:Consolas,monospace; font-weight:700;">${l.cuenta}</td>
-          <td style="padding:6px 8px; border-bottom:1px solid #e5e7eb;">${l.denominacion}</td>
+          <td style="padding:6px 8px; border-bottom:1px solid #e5e7eb; font-family:Consolas,monospace; font-weight:700;">${escapar(l.cuenta)}</td>
+          <td style="padding:6px 8px; border-bottom:1px solid #e5e7eb;">${escapar(l.denominacion)}</td>
           <td style="padding:6px 8px; border-bottom:1px solid #e5e7eb; text-align:right; font-family:Consolas,monospace;">${fmtMoney(l.debe)}</td>
           <td style="padding:6px 8px; border-bottom:1px solid #e5e7eb; text-align:right; font-family:Consolas,monospace;">${fmtMoney(l.haber)}</td>
         </tr>
@@ -661,16 +588,16 @@ function verVoucher(cuo) {
       <div style="display:flex; justify-content:space-between; border-bottom:1px solid #374151; padding-bottom:10px; margin-bottom:12px;">
         <div>
           <div style="font-size:15px; font-weight:700;">COMERCIAL ANDINA S.A.C. — RUC ${RUC_EMPRESA}</div>
-          <div style="color:#4b5563;">FORMATO 5.1: LIBRO DIARIO · ${a.libro_sunat}</div>
+          <div style="color:#4b5563;">FORMATO 5.1: LIBRO DIARIO · ${escapar(a.libro_sunat)}</div>
         </div>
         <div style="text-align:right;">
-          <div><strong>Asiento: ${a.cuo}</strong> (${a.estado || "REGISTRADO"})</div>
-          <div>Fecha: ${a.fecha}</div>
+          <div><strong>Asiento: ${escapar(a.cuo)}</strong> (${escapar(a.estado || "REGISTRADO")})</div>
+          <div>Fecha: ${escapar(a.fecha)}</div>
         </div>
       </div>
       <div style="margin-bottom:12px; line-height:1.5;">
-        <div><strong>Sustento:</strong> ${a.tipo_doc} N° ${a.num_doc} | <strong>Anexo:</strong> RUC ${a.ruc_tercero} - ${a.razon_social}</div>
-        <div><strong>Glosa:</strong> ${a.glosa}</div>
+        <div><strong>Sustento:</strong> ${escapar(a.tipo_doc)} N° ${escapar(a.num_doc)} | <strong>Anexo:</strong> RUC ${escapar(a.ruc_tercero)} - ${escapar(a.razon_social)}</div>
+        <div><strong>Glosa:</strong> ${escapar(a.glosa)}</div>
       </div>
       <table style="width:100%; border-collapse:collapse;">
         <thead>
@@ -700,78 +627,44 @@ function cerrarVoucher() {
   document.getElementById("modal-voucher").classList.remove("open");
 }
 
-function exportCSV() {
-  const filas = ["CUO,FECHA,ESTADO,LIBRO_SUNAT,TIPO_DOC,NUM_DOC,RUC,RAZON_SOCIAL,GLOSA,CUENTA_PCGE,DENOMINACION,DEBE,HABER"];
-  asientos.forEach((a) => {
-    (a.lineas || []).forEach((l) => {
-      filas.push(
-        `${a.cuo},${a.fecha},${a.estado || "REGISTRADO"},"${a.libro_sunat}","${a.tipo_doc}",${a.num_doc},${a.ruc_tercero},"${a.razon_social}","${a.glosa}",${l.cuenta},"${l.denominacion}",${Number(l.debe).toFixed(2)},${Number(l.haber).toFixed(2)}`
-      );
-    });
-  });
-  const blob = new Blob(["\uFEFF" + filas.join("\r\n")], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `formato_5_1_libro_diario_${PERIODO_ACTUAL}.csv`;
-  link.click();
-  URL.revokeObjectURL(url);
-  showToast("Libro Diario exportado en formato CSV / Excel.");
-}
-
-async function exportPLE() {
-  if (backendActivo) {
-    window.location.href = `/api/exportar/ple?periodo=${PERIODO_ACTUAL}`;
-    setTimeout(() => sincronizarEstadoDesdeServidor().then(renderTodo), 600);
-    showToast("Descargando archivo oficial PLE SUNAT Formato 5.1 (.txt).");
-    return;
-  }
-
-  // Generación local equivalente del formato PLE 5.1 (.txt con pipes '|')
-  const periodoPle = PERIODO_ACTUAL.replace("-", "") + "00";
-  const lineasTxt = [];
-  asientos.forEach((a) => {
-    const fechaDdMmYyyy = a.fecha.split("-").reverse().join("/");
-    const codDoc = (a.tipo_doc || "00").split(" ")[0];
-    const [serie, num] = (a.num_doc || "0000-0").includes("-") ? a.num_doc.split("-") : ["0000", a.num_doc || "0"];
-    (a.lineas || []).forEach((l, idx) => {
-      const corr = `M${String(idx + 1).padStart(4, "0")}`;
-      const campos = [
-        periodoPle, a.cuo, corr, l.cuenta, "", "", "PEN", "6", a.ruc_tercero,
-        codDoc, serie, num, fechaDdMmYyyy, "", fechaDdMmYyyy,
-        a.glosa.replace(/\|/g, " "), "", Number(l.debe).toFixed(2), Number(l.haber).toFixed(2), "", "1"
-      ];
-      lineasTxt.push(campos.join("|") + "|");
-    });
-  });
-
-  const nombre = `LE${RUC_EMPRESA}${periodoPle}050100001111.txt`;
-  const blob = new Blob([lineasTxt.join("\r\n")], { type: "text/plain;charset=utf-8;" });
+function descargar(blob, nombre) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = nombre;
   link.click();
-  URL.revokeObjectURL(url);
-  showToast(`Archivo PLE generado: ${nombre}`);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-async function resetDemoData() {
-  if (backendActivo) {
-    await fetch("/api/reset", { method: "POST" });
-    await sincronizarEstadoDesdeServidor();
-  } else {
-    asientos = JSON.parse(JSON.stringify(ASIENTOS_RESPALDO_LOCAL));
-    estadoPeriodo = "ABIERTO";
-    auditoria = [
-      { id: 1, fecha_hora: new Date().toLocaleString("sv-SE"), usuario: "sistema", accion: "RESET", cuo_afectado: PERIODO_ACTUAL, detalle: "Restauración de datos base" }
-    ];
-    localStorage.setItem("motor_contable_asientos", JSON.stringify(asientos));
-    localStorage.setItem("motor_contable_periodo", estadoPeriodo);
-    localStorage.setItem("motor_contable_auditoria", JSON.stringify(auditoria));
-  }
+function campoCSV(valor) {
+  const texto = String(valor ?? "").replace(/[\r\n]+/g, " ");
+  const prefijo = /^\s*[=+\-@]/.test(texto) ? "'" : "";
+  return '"' + prefijo + texto.replaceAll('"', '""') + '"';
+}
+
+async function exportCSV() {
+  if (!await sincronizarEstadoDesdeServidor()) return;
   renderTodo();
-  showToast("Base de datos contable restaurada a estado inicial.");
+  const filas = ["CUO,FECHA,ESTADO,LIBRO_SUNAT,TIPO_DOC,NUM_DOC,RUC,RAZON_SOCIAL,GLOSA,CUENTA_PCGE,DENOMINACION,DEBE,HABER"];
+  for (const a of asientos) {
+    for (const linea of a.lineas) {
+      filas.push([a.cuo, a.fecha, a.estado, a.libro_sunat, a.tipo_doc, a.num_doc, a.ruc_tercero,
+        a.razon_social, a.glosa, linea.cuenta, linea.denominacion, Number(linea.debe).toFixed(2),
+        Number(linea.haber).toFixed(2)].map(campoCSV).join(","));
+    }
+  }
+  descargar(new Blob(["\uFEFF" + filas.join("\r\n")], { type: "text/csv;charset=utf-8" }),
+    "Libro_Diario_COMERCIAL_ANDINA_" + PERIODO_ACTUAL + ".csv");
+}
+
+async function exportPLE() {
+  try {
+    const res = await fetch("/api/exportar/ple?periodo=" + PERIODO_ACTUAL, { signal: AbortSignal.timeout(10000) });
+    if (!res.ok) return showToast("No se pudo generar el archivo PLE.");
+    descargar(await res.blob(), "LE" + RUC_EMPRESA + PERIODO_ACTUAL.replace("-", "") + "00050100001111.txt");
+  } catch {
+    cambiarConexion(false);
+  }
 }
 
 function showToast(msg) {
